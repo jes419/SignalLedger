@@ -3,9 +3,11 @@ from typing import Any
 
 import httpx
 
+from backend.app.config import settings
 
-OLLAMA_BASE_URL = "http://127.0.0.1:11434"
-OLLAMA_MODEL = "qwen3:8b"
+
+OLLAMA_BASE_URL = settings.ollama_base_url.rstrip("/")
+OLLAMA_MODEL = settings.ollama_model
 
 
 def generate_ai_response(
@@ -58,7 +60,7 @@ def generate_ai_response(
 
     except httpx.RequestError as exc:
         raise RuntimeError(
-            "Unable to connect to the local Ollama service."
+            "Unable to connect to the configured Ollama service."
         ) from exc
 
     try:

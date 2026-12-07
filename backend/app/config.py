@@ -1,5 +1,5 @@
-
 from pathlib import Path
+from typing import Literal
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -23,6 +23,10 @@ class Settings(BaseSettings):
         "https://pro-api.coingecko.com/api/v3"
     )
     solana_rpc_url: str | None = None
+    database_backend: Literal["sqlite", "postgresql"] = "sqlite"
+    database_url: SecretStr | None = None
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "qwen3:8b"
 
 
 settings = Settings()
