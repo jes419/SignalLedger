@@ -212,6 +212,124 @@ def _generate_gemini_response(
     return "\n".join(text_parts).strip()
 
 
+
+
+def _generate_groq_response(
+    system_prompt: str,
+    user_prompt: str,
+    response_format: dict[str, Any] | str | None,
+) -> str:
+    api_key = settings.groq_api_key
+    model = settings.groq_model
+
+    if api_key is None or not api_key.get_secret_value().strip():
+        raise RuntimeError("Groq API key is not configured.")
+
+    if not model or not model.strip():
+        raise RuntimeError("Groq model is not configured.")
+
+    request_payload: dict[str, Any] = {
+        "model": model,
+        "messages": [
+            {
+                "role": "system",
+                "content": system_prompt,
+            },
+            {
+                "role": "user",
+                "content": user_prompt,
+            },
+        ],
+        "temperature": 0.1,
+        "max_completion_tokens": 1500,
+    }
+
+    if response_format is not None:
+        request_payload["response_format"] = {
+            "type": "json_object"
+        }
+
+    try:
+        response = httpx.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            json=request_payload,
+            headers={
+                "Authorization": f"Bearer {api_key.get_secret_value()}",
+                "Content-Type": "application/json",
+            },
+            timeout=240.0,
+        )
+        response.raise_for_status()
+
+    except httpx.HTTPStatusError as exc:
+        error_message = None
+
+        try:
+            error_payload = exc.response.json()
+            if isinstance(error_payload, dict):
+                error = error_payload.get("error", {})
+                if isinstance(error, dict):
+                    error_message = error.get("message")
+        except ValueError:
+            error_message = None
+
+        if isinstance(error_message, str) and error_message.strip():
+            safe_message = " ".join(error_message.split())[:500]
+            raise RuntimeError(
+                f"Groq API returned HTTP {exc.response.status_code}: "
+                f"{safe_message}"
+            ) from exc
+
+        raise RuntimeError(
+            f"Groq API returned HTTP {exc.response.status_code}."
+        ) from exc
+
+    except httpx.RequestError as exc:
+        raise RuntimeError(
+            "Unable to connect to the configured Groq API."
+        ) from exc
+
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise RuntimeError(
+            "Groq returned an invalid JSON response."
+        ) from exc
+
+    if not isinstance(payload, dict):
+        raise RuntimeError("Groq returned an invalid response.")
+
+    choices = payload.get("choices")
+
+    if not isinstance(choices, list) or not choices:
+        raise RuntimeError("Groq returned no response choices.")
+
+    choice = choices[0]
+
+    if not isinstance(choice, dict):
+        raise RuntimeError("Groq returned an invalid response choice.")
+
+    message = choice.get("message")
+
+    if not isinstance(message, dict):
+        raise RuntimeError("Groq returned an invalid message.")
+
+    content = message.get("content")
+
+    if isinstance(content, list):
+        content = "\\n".join(
+            part.get("text", "")
+            for part in content
+            if isinstance(part, dict)
+            and isinstance(part.get("text"), str)
+        )
+
+    if not isinstance(content, str) or not content.strip():
+        raise RuntimeError("Groq returned an empty response.")
+
+    return content.strip()
+
+
 def generate_ai_response(
     system_prompt: str,
     user_prompt: str,
@@ -222,6 +340,13 @@ def generate_ai_response(
 
     if not isinstance(user_prompt, str) or not user_prompt.strip():
         raise ValueError("User prompt cannot be empty.")
+
+    if settings.ai_provider == "groq":
+        return _generate_groq_response(
+            system_prompt,
+            user_prompt,
+            response_format,
+        )
 
     if settings.ai_provider == "gemini":
         return _generate_gemini_response(

@@ -1,4 +1,4 @@
-﻿from unittest.mock import Mock
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -272,6 +272,160 @@ def test_gemini_handles_invalid_json(monkeypatch):
 )
 def test_gemini_rejects_invalid_responses(payload, expected, monkeypatch):
     configure_gemini(monkeypatch)
+    response = make_response(payload)
+    monkeypatch.setattr(
+        ollama.httpx,
+        "post",
+        Mock(return_value=response),
+    )
+
+    with pytest.raises(RuntimeError, match=expected):
+        ollama.generate_ai_response("Analyze.", "Review.")
+
+
+def configure_groq(monkeypatch, api_key="test-groq-key", model="openai/gpt-oss-20b"):
+    monkeypatch.setattr(
+        ollama,
+        "settings",
+        SimpleNamespace(
+            ai_provider="groq",
+            groq_api_key=SecretStr(api_key) if api_key else None,
+            groq_model=model,
+        ),
+    )
+
+
+def test_generate_groq_response_success(monkeypatch):
+    configure_groq(monkeypatch)
+    response = make_response({
+        "choices": [
+            {
+                "message": {
+                    "content": '{"status": "ok"}'
+                },
+                "finish_reason": "stop",
+            }
+        ]
+    })
+    post = Mock(return_value=response)
+    monkeypatch.setattr(ollama.httpx, "post", post)
+
+    result = ollama.generate_ai_response(
+        system_prompt="Analyze the evidence.",
+        user_prompt="Review the market data.",
+        response_format={"type": "object"},
+    )
+
+    assert result == '{"status": "ok"}'
+
+    args, kwargs = post.call_args
+    assert args[0] == "https://api.groq.com/openai/v1/chat/completions"
+    assert kwargs["headers"]["Authorization"] == "Bearer test-groq-key"
+    assert kwargs["json"]["model"] == "openai/gpt-oss-20b"
+    assert kwargs["json"]["response_format"] == {"type": "json_object"}
+    assert kwargs["json"]["max_completion_tokens"] == 1500
+    assert kwargs["timeout"] == 240.0
+
+
+def test_groq_rejects_missing_api_key(monkeypatch):
+    configure_groq(monkeypatch, api_key=None)
+    post = Mock()
+    monkeypatch.setattr(ollama.httpx, "post", post)
+
+    with pytest.raises(RuntimeError, match="API key is not configured"):
+        ollama.generate_ai_response("Analyze.", "Review.")
+
+    post.assert_not_called()
+
+
+def test_groq_rejects_missing_model(monkeypatch):
+    configure_groq(monkeypatch, model=None)
+    post = Mock()
+    monkeypatch.setattr(ollama.httpx, "post", post)
+
+    with pytest.raises(RuntimeError, match="model is not configured"):
+        ollama.generate_ai_response("Analyze.", "Review.")
+
+    post.assert_not_called()
+
+
+def test_groq_handles_http_status_error(monkeypatch):
+    configure_groq(monkeypatch)
+    request = httpx.Request(
+        "POST",
+        "https://api.groq.com/openai/v1/chat/completions",
+    )
+    response = httpx.Response(
+        429,
+        request=request,
+        json={"error": {"message": "Rate limit reached."}},
+    )
+    error = httpx.HTTPStatusError(
+        "Rate limit",
+        request=request,
+        response=response,
+    )
+    monkeypatch.setattr(
+        ollama.httpx,
+        "post",
+        Mock(side_effect=error),
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="Groq API returned HTTP 429: Rate limit reached",
+    ):
+        ollama.generate_ai_response("Analyze.", "Review.")
+
+
+def test_groq_handles_connection_error(monkeypatch):
+    configure_groq(monkeypatch)
+    request = httpx.Request(
+        "POST",
+        "https://api.groq.com/openai/v1/chat/completions",
+    )
+    monkeypatch.setattr(
+        ollama.httpx,
+        "post",
+        Mock(
+            side_effect=httpx.RequestError(
+                "Connection unavailable",
+                request=request,
+            )
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="configured Groq API"):
+        ollama.generate_ai_response("Analyze.", "Review.")
+
+
+def test_groq_handles_invalid_json(monkeypatch):
+    configure_groq(monkeypatch)
+    response = make_response(None)
+    response.json.side_effect = ValueError("Invalid JSON")
+    monkeypatch.setattr(
+        ollama.httpx,
+        "post",
+        Mock(return_value=response),
+    )
+
+    with pytest.raises(RuntimeError, match="invalid JSON"):
+        ollama.generate_ai_response("Analyze.", "Review.")
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({}, "no response choices"),
+        ({"choices": [{}]}, "invalid message"),
+        (
+            {"choices": [{"message": {"content": ""}}]},
+            "empty response",
+        ),
+    ],
+)
+def test_groq_rejects_invalid_responses(payload, expected, monkeypatch):
+    configure_groq(monkeypatch)
     response = make_response(payload)
     monkeypatch.setattr(
         ollama.httpx,
