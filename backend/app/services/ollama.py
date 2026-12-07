@@ -1,4 +1,4 @@
-﻿from typing import Any
+from typing import Any
 from urllib.parse import quote
 
 import httpx
@@ -141,6 +141,24 @@ def _generate_gemini_response(
         response.raise_for_status()
 
     except httpx.HTTPStatusError as exc:
+        error_message = None
+
+        try:
+            error_payload = exc.response.json()
+            if isinstance(error_payload, dict):
+                error = error_payload.get("error", {})
+                if isinstance(error, dict):
+                    error_message = error.get("message")
+        except ValueError:
+            error_message = None
+
+        if isinstance(error_message, str) and error_message.strip():
+            safe_message = " ".join(error_message.split())[:500]
+            raise RuntimeError(
+                f"Gemini API returned HTTP {exc.response.status_code}: "
+                f"{safe_message}"
+            ) from exc
+
         raise RuntimeError(
             f"Gemini API returned HTTP {exc.response.status_code}."
         ) from exc
