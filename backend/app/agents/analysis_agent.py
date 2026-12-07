@@ -54,7 +54,7 @@ class AgentFindingDraft(BaseModel):
 class AgentAnalysisContent(BaseModel):
     summary: str = Field(min_length=1, max_length=2000)
     findings: list[AgentFindingDraft] = Field(max_length=10)
-    limitations: list[str] = Field(max_length=10)
+    limitations: list[str] = Field(default_factory=list, max_length=10)
 
 
 class AgentFinding(BaseModel):
@@ -486,6 +486,9 @@ Do not assign high severity without strong supporting evidence.
 
 OUTPUT REQUIREMENTS:
 
+- Return a JSON object with exactly these top-level keys: "summary", "findings", and "limitations".
+- Always include "limitations" as an array of strings.
+- Return an empty limitations array [] when no limitations are supported by the supplied evidence.
 - Return a concise summary.
 - Include distinct findings only.
 - Do not create unsupported finding categories.
@@ -500,6 +503,7 @@ OUTPUT REQUIREMENTS:
         "Analyze the following SignalLedger integrity statuses. "
         "Choose only finding categories supported by the supplied statuses. "
         "Return an empty evidence array for every finding. "
+        "Always include the limitations array, using [] when none apply. "
         "Python will attach the correct evidence references and add "
         "any required findings supported by the reports. "
         "Do not include numeric claims in narrative fields.\n\n"
