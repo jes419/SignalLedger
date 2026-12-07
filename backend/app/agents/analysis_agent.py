@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
+from backend.app.config import settings
+
 from backend.app.agents.analysis_guardrails import (
     EvidenceItem,
     build_evidence_catalog,
@@ -22,6 +24,14 @@ from backend.app.services.ollama import generate_ai_response
 
 
 logger = logging.getLogger(__name__)
+
+
+def _configured_ai_model() -> str:
+    if settings.ai_provider == "groq":
+        return settings.groq_model
+    if settings.ai_provider == "gemini":
+        return settings.gemini_model or "gemini"
+    return settings.ollama_model
 
 FindingCategory = Literal[
     "price_discrepancy",
@@ -68,7 +78,7 @@ class AgentFinding(BaseModel):
 class AgentAnalysisReport(BaseModel):
     token_address: str
     generated_at: datetime
-    model: Literal["qwen3:8b"]
+    model: str
     overall_assessment: Literal[
         "healthy",
         "review_required",
@@ -597,7 +607,7 @@ OUTPUT REQUIREMENTS:
     return AgentAnalysisReport(
         token_address=unified_report.token_address,
         generated_at=datetime.now(timezone.utc),
-        model="qwen3:8b",
+        model=_configured_ai_model(),
         overall_assessment=overall_assessment,
         summary=validated.summary,
         findings=findings,
