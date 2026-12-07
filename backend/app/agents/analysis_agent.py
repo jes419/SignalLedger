@@ -1,4 +1,5 @@
 
+import logging
 import json
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -19,6 +20,8 @@ from backend.app.agents.unified_integrity import (
 )
 from backend.app.services.ollama import generate_ai_response
 
+
+logger = logging.getLogger(__name__)
 
 FindingCategory = Literal[
     "price_discrepancy",
@@ -517,6 +520,16 @@ OUTPUT REQUIREMENTS:
     try:
         validated = AgentAnalysisContent.model_validate(payload)
     except ValidationError as exc:
+        logger.error(
+            "AI Analyst schema validation errors: %s",
+            exc.errors(include_input=False),
+        )
+        logger.error(
+            "AI Analyst response top-level keys: %s",
+            sorted(payload.keys())
+            if isinstance(payload, dict)
+            else type(payload).__name__,
+        )
         raise RuntimeError(
             "AI Analyst returned a response that did not match "
             "the required report structure."
