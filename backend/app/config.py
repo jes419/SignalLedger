@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     solana_rpc_url: str | None = None
     database_backend: Literal["sqlite", "postgresql"] = "sqlite"
     database_url: SecretStr | None = None
+    ai_provider: Literal["ollama", "gemini"] = "ollama"
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str | None = None
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "qwen3:8b"
 

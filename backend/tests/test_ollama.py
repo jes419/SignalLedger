@@ -118,3 +118,166 @@ def test_rejects_invalid_ai_response(payload, expected, monkeypatch):
 
     with pytest.raises(RuntimeError, match=expected):
         ollama.generate_ai_response("Analyze.", "Review.")
+
+
+from types import SimpleNamespace
+
+from pydantic import SecretStr
+
+
+def configure_gemini(monkeypatch, api_key="test-gemini-key", model="gemini-test-model"):
+    monkeypatch.setattr(
+        ollama,
+        "settings",
+        SimpleNamespace(
+            ai_provider="gemini",
+            gemini_api_key=SecretStr(api_key) if api_key else None,
+            gemini_model=model,
+        ),
+    )
+
+
+def test_generate_gemini_response_success(monkeypatch):
+    configure_gemini(monkeypatch)
+    response = make_response({
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {"text": '{"summary": "Evidence reviewed"}'}
+                    ]
+                }
+            }
+        ]
+    })
+    post = Mock(return_value=response)
+    monkeypatch.setattr(ollama.httpx, "post", post)
+
+    result = ollama.generate_ai_response(
+        system_prompt="Analyze the evidence.",
+        user_prompt="Review the market data.",
+        response_format={"type": "object"},
+    )
+
+    assert result == '{"summary": "Evidence reviewed"}'
+
+    args, kwargs = post.call_args
+    assert args[0] == (
+        "https://generativelanguage.googleapis.com/v1beta/"
+        "models/gemini-test-model:generateContent"
+    )
+    assert kwargs["headers"]["x-goog-api-key"] == "test-gemini-key"
+    assert kwargs["json"]["systemInstruction"]["parts"][0]["text"] == (
+        "Analyze the evidence."
+    )
+    assert kwargs["json"]["contents"][0]["parts"][0]["text"] == (
+        "Review the market data."
+    )
+    assert (
+        kwargs["json"]["generationConfig"]["responseMimeType"]
+        == "application/json"
+    )
+    assert kwargs["timeout"] == 240.0
+
+
+def test_gemini_rejects_missing_api_key(monkeypatch):
+    configure_gemini(monkeypatch, api_key=None)
+    post = Mock()
+    monkeypatch.setattr(ollama.httpx, "post", post)
+
+    with pytest.raises(RuntimeError, match="API key is not configured"):
+        ollama.generate_ai_response("Analyze.", "Review.")
+
+    post.assert_not_called()
+
+
+def test_gemini_rejects_missing_model(monkeypatch):
+    configure_gemini(monkeypatch, model=None)
+    post = Mock()
+    monkeypatch.setattr(ollama.httpx, "post", post)
+
+    with pytest.raises(RuntimeError, match="model is not configured"):
+        ollama.generate_ai_response("Analyze.", "Review.")
+
+    post.assert_not_called()
+
+
+def test_gemini_handles_http_status_error(monkeypatch):
+    configure_gemini(monkeypatch)
+    request = httpx.Request(
+        "POST",
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-test-model:generateContent",
+    )
+    response = httpx.Response(429, request=request)
+    error = httpx.HTTPStatusError(
+        "Rate limit",
+        request=request,
+        response=response,
+    )
+    monkeypatch.setattr(
+        ollama.httpx,
+        "post",
+        Mock(side_effect=error),
+    )
+
+    with pytest.raises(RuntimeError, match="Gemini API returned HTTP 429"):
+        ollama.generate_ai_response("Analyze.", "Review.")
+
+
+def test_gemini_handles_connection_error(monkeypatch):
+    configure_gemini(monkeypatch)
+    request = httpx.Request(
+        "POST",
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-test-model:generateContent",
+    )
+    monkeypatch.setattr(
+        ollama.httpx,
+        "post",
+        Mock(
+            side_effect=httpx.RequestError(
+                "Connection unavailable",
+                request=request,
+            )
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="configured Gemini API"):
+        ollama.generate_ai_response("Analyze.", "Review.")
+
+
+def test_gemini_handles_invalid_json(monkeypatch):
+    configure_gemini(monkeypatch)
+    response = make_response(None)
+    response.json.side_effect = ValueError("Invalid JSON")
+    monkeypatch.setattr(
+        ollama.httpx,
+        "post",
+        Mock(return_value=response),
+    )
+
+    with pytest.raises(RuntimeError, match="invalid JSON"):
+        ollama.generate_ai_response("Analyze.", "Review.")
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({}, "no response candidates"),
+        ({"candidates": [{}]}, "invalid content object"),
+        (
+            {"candidates": [{"content": {"parts": []}}]},
+            "empty response",
+        ),
+    ],
+)
+def test_gemini_rejects_invalid_responses(payload, expected, monkeypatch):
+    configure_gemini(monkeypatch)
+    response = make_response(payload)
+    monkeypatch.setattr(
+        ollama.httpx,
+        "post",
+        Mock(return_value=response),
+    )
+
+    with pytest.raises(RuntimeError, match=expected):
+        ollama.generate_ai_response("Analyze.", "Review.")

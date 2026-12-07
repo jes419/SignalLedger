@@ -1,5 +1,5 @@
-
-from typing import Any
+﻿from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -8,19 +8,14 @@ from backend.app.config import settings
 
 OLLAMA_BASE_URL = settings.ollama_base_url.rstrip("/")
 OLLAMA_MODEL = settings.ollama_model
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
 
-def generate_ai_response(
+def _generate_ollama_response(
     system_prompt: str,
     user_prompt: str,
-    response_format: dict[str, Any] | str | None = None,
+    response_format: dict[str, Any] | str | None,
 ) -> str:
-    if not isinstance(system_prompt, str) or not system_prompt.strip():
-        raise ValueError("System prompt cannot be empty.")
-
-    if not isinstance(user_prompt, str) or not user_prompt.strip():
-        raise ValueError("User prompt cannot be empty.")
-
     request_payload: dict[str, Any] = {
         "model": OLLAMA_MODEL,
         "messages": [
@@ -50,7 +45,6 @@ def generate_ai_response(
             json=request_payload,
             timeout=240.0,
         )
-
         response.raise_for_status()
 
     except httpx.HTTPStatusError as exc:
@@ -86,3 +80,140 @@ def generate_ai_response(
         raise RuntimeError("Ollama returned an empty response.")
 
     return content.strip()
+
+
+def _generate_gemini_response(
+    system_prompt: str,
+    user_prompt: str,
+    response_format: dict[str, Any] | str | None,
+) -> str:
+    api_key = settings.gemini_api_key
+    model = settings.gemini_model
+
+    if api_key is None or not api_key.get_secret_value().strip():
+        raise RuntimeError("Gemini API key is not configured.")
+
+    if model is None or not model.strip():
+        raise RuntimeError("Gemini model is not configured.")
+
+    model_name = quote(model.strip(), safe="")
+    endpoint = f"{GEMINI_BASE_URL}/models/{model_name}:generateContent"
+
+    request_payload: dict[str, Any] = {
+        "systemInstruction": {
+            "parts": [
+                {
+                    "text": system_prompt,
+                }
+            ]
+        },
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {
+                        "text": user_prompt,
+                    }
+                ],
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0.1,
+            "maxOutputTokens": 1500,
+        },
+    }
+
+    if response_format is not None:
+        request_payload["generationConfig"]["responseMimeType"] = (
+            "application/json"
+        )
+
+    try:
+        response = httpx.post(
+            endpoint,
+            json=request_payload,
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key.get_secret_value(),
+            },
+            timeout=240.0,
+        )
+        response.raise_for_status()
+
+    except httpx.HTTPStatusError as exc:
+        raise RuntimeError(
+            f"Gemini API returned HTTP {exc.response.status_code}."
+        ) from exc
+
+    except httpx.RequestError as exc:
+        raise RuntimeError(
+            "Unable to connect to the configured Gemini API."
+        ) from exc
+
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise RuntimeError(
+            "Gemini returned an invalid JSON response."
+        ) from exc
+
+    if not isinstance(payload, dict):
+        raise RuntimeError("Gemini returned an invalid response.")
+
+    candidates = payload.get("candidates")
+
+    if not isinstance(candidates, list) or not candidates:
+        raise RuntimeError("Gemini returned no response candidates.")
+
+    candidate = candidates[0]
+
+    if not isinstance(candidate, dict):
+        raise RuntimeError("Gemini returned an invalid candidate.")
+
+    content = candidate.get("content")
+
+    if not isinstance(content, dict):
+        raise RuntimeError("Gemini returned an invalid content object.")
+
+    parts = content.get("parts")
+
+    if not isinstance(parts, list):
+        raise RuntimeError("Gemini returned invalid response parts.")
+
+    text_parts = [
+        part.get("text")
+        for part in parts
+        if isinstance(part, dict)
+        and isinstance(part.get("text"), str)
+        and part["text"].strip()
+    ]
+
+    if not text_parts:
+        raise RuntimeError("Gemini returned an empty response.")
+
+    return "\n".join(text_parts).strip()
+
+
+def generate_ai_response(
+    system_prompt: str,
+    user_prompt: str,
+    response_format: dict[str, Any] | str | None = None,
+) -> str:
+    if not isinstance(system_prompt, str) or not system_prompt.strip():
+        raise ValueError("System prompt cannot be empty.")
+
+    if not isinstance(user_prompt, str) or not user_prompt.strip():
+        raise ValueError("User prompt cannot be empty.")
+
+    if settings.ai_provider == "gemini":
+        return _generate_gemini_response(
+            system_prompt,
+            user_prompt,
+            response_format,
+        )
+
+    return _generate_ollama_response(
+        system_prompt,
+        user_prompt,
+        response_format,
+    )
