@@ -214,6 +214,48 @@ def _generate_gemini_response(
 
 
 
+def _prepare_groq_json_schema(
+    schema: dict[str, Any],
+) -> dict[str, Any]:
+    unsupported_keywords = {
+        "minLength",
+        "maxLength",
+        "minItems",
+        "maxItems",
+    }
+
+    def normalize(value: Any) -> Any:
+        if isinstance(value, dict):
+            normalized = {
+                key: normalize(item)
+                for key, item in value.items()
+                if key not in unsupported_keywords
+            }
+
+            if normalized.get("type") == "object":
+                properties = normalized.get("properties", {})
+                normalized["required"] = (
+                    list(properties.keys())
+                    if isinstance(properties, dict)
+                    else []
+                )
+                normalized["additionalProperties"] = False
+
+            return normalized
+
+        if isinstance(value, list):
+            return [normalize(item) for item in value]
+
+        return value
+
+    prepared = normalize(schema)
+
+    if not isinstance(prepared, dict):
+        raise ValueError("Groq JSON schema must be an object.")
+
+    return prepared
+
+
 def _generate_groq_response(
     system_prompt: str,
     user_prompt: str,
@@ -244,7 +286,16 @@ def _generate_groq_response(
         "max_completion_tokens": 1500,
     }
 
-    if response_format is not None:
+    if isinstance(response_format, dict):
+        request_payload["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "signalledger_analysis",
+                "strict": True,
+                "schema": _prepare_groq_json_schema(response_format),
+            },
+        }
+    elif response_format is not None:
         request_payload["response_format"] = {
             "type": "json_object"
         }

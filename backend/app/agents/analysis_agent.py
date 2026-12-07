@@ -25,6 +25,8 @@ from backend.app.services.ollama import generate_ai_response
 
 logger = logging.getLogger(__name__)
 
+MAX_AI_RESPONSE_ATTEMPTS = 3
+
 
 def _configured_ai_model() -> str:
     if settings.ai_provider == "groq":
@@ -55,16 +57,13 @@ class AgentFindingDraft(BaseModel):
     severity: FindingSeverity
     title: str = Field(min_length=1, max_length=150)
     explanation: str = Field(min_length=1, max_length=1500)
-    evidence: list[str] = Field(
-        default_factory=list,
-        max_length=8,
-    )
+    evidence: list[str] = Field(max_length=8)
 
 
 class AgentAnalysisContent(BaseModel):
     summary: str = Field(min_length=1, max_length=2000)
     findings: list[AgentFindingDraft] = Field(max_length=10)
-    limitations: list[str] = Field(default_factory=list, max_length=10)
+    limitations: list[str] = Field(max_length=10)
 
 
 class AgentFinding(BaseModel):
@@ -89,6 +88,96 @@ class AgentAnalysisReport(BaseModel):
     limitations: list[str]
     evidence_catalog: list[EvidenceItem]
     scope: Literal["data_integrity_only"] = "data_integrity_only"
+
+
+def _generate_validated_ai_content(
+    system_prompt: str,
+    user_prompt: str,
+) -> AgentAnalysisContent:
+    response_format = AgentAnalysisContent.model_json_schema()
+    attempt_prompt = user_prompt
+    last_error: Exception | None = None
+
+    for attempt in range(1, MAX_AI_RESPONSE_ATTEMPTS + 1):
+        response = generate_ai_response(
+            system_prompt=system_prompt,
+            user_prompt=attempt_prompt,
+            response_format=response_format,
+        )
+
+        try:
+            payload = _extract_json_response(response)
+        except RuntimeError as exc:
+            last_error = exc
+            error_summary = f"JSON parsing error: {str(exc)[:500]}"
+            logger.warning(
+                "AI Analyst JSON parsing failed on attempt %s of %s: %s",
+                attempt,
+                MAX_AI_RESPONSE_ATTEMPTS,
+                error_summary,
+            )
+        else:
+            raw_findings = payload.get("findings")
+            finding_keys = [
+                sorted(finding.keys())
+                for finding in raw_findings
+                if isinstance(finding, dict)
+            ] if isinstance(raw_findings, list) else []
+
+            logger.warning(
+                "AI Analyst finding keys on attempt %s: %s",
+                attempt,
+                finding_keys,
+            )
+            logger.warning(
+                "AI Analyst top-level keys on attempt %s: %s",
+                attempt,
+                sorted(payload.keys()),
+            )
+
+            try:
+                return AgentAnalysisContent.model_validate(payload)
+            except ValidationError as exc:
+                last_error = exc
+                validation_issues = [
+                    {
+                        "location": ".".join(
+                            str(part) for part in error.get("loc", [])
+                        ),
+                        "message": error.get("msg", "Invalid value"),
+                        "type": error.get("type", "validation_error"),
+                    }
+                    for error in exc.errors(include_input=False)
+                ]
+                error_summary = json.dumps(
+                    validation_issues,
+                    ensure_ascii=False,
+                )[:1500]
+
+                logger.warning(
+                    "AI Analyst schema validation failed on attempt %s of %s: %s",
+                    attempt,
+                    MAX_AI_RESPONSE_ATTEMPTS,
+                    error_summary,
+                )
+
+        if attempt < MAX_AI_RESPONSE_ATTEMPTS:
+            attempt_prompt = (
+                user_prompt
+                + "\n\nYour previous response failed JSON parsing or schema validation. "
+                + "Correct the following structural errors and return the complete JSON object. "
+                + "Do not omit or rename any required fields.\n"
+                + error_summary
+            )
+
+    logger.error(
+        "AI Analyst failed to produce a valid report after %s attempts.",
+        MAX_AI_RESPONSE_ATTEMPTS,
+    )
+    raise RuntimeError(
+        "AI Analyst returned a response that did not match "
+        "the required report structure after multiple attempts."
+    ) from last_error
 
 
 def _extract_json_response(response: str) -> dict[str, Any]:
@@ -497,6 +586,12 @@ Do not assign high severity without strong supporting evidence.
 OUTPUT REQUIREMENTS:
 
 - Return a JSON object with exactly these top-level keys: "summary", "findings", and "limitations".
+- Every finding MUST contain exactly these fields: "category", "severity", "title", "explanation", and "evidence".
+- Every finding MUST include a non-empty string for "title" and "explanation".
+- "category" must use one of the supplied supported category values.
+- "severity" must be one of: "info", "low", "medium", or "high".
+- "evidence" must always be an empty array [].
+- Never rename, omit, or replace finding field names.
 - Always include "limitations" as an array of strings.
 - Return an empty limitations array [] when no limitations are supported by the supplied evidence.
 - Return a concise summary.
@@ -505,17 +600,37 @@ OUTPUT REQUIREMENTS:
 - Include required evidence-supported categories.
 - Use concise, factual, non-numeric language.
 - Do not put evidence IDs in titles or explanations.
-- Return an empty evidence array for every finding.
 - Return valid JSON only.
+
+EXACT REQUIRED JSON EXAMPLE:
+
+{
+  "summary": "A concise evidence-grounded summary.",
+  "findings": [
+    {
+      "category": "data_quality",
+      "severity": "low",
+      "title": "Data quality requires review",
+      "explanation": "The supplied integrity statuses indicate a data quality condition requiring review.",
+      "evidence": []
+    }
+  ],
+  "limitations": []
+}
+
+The example values are structural examples only. Select categories and severity
+based exclusively on the supplied evidence. Every finding must contain all
+five fields shown above, even when its evidence array is empty.
 """
 
     user_prompt = (
-        "Analyze the following SignalLedger integrity statuses. "
-        "Choose only finding categories supported by the supplied statuses. "
-        "Return an empty evidence array for every finding. "
-        "Always include the limitations array, using [] when none apply. "
-        "Python will attach the correct evidence references and add "
-        "any required findings supported by the reports. "
+        "Analyze the supplied SignalLedger integrity statuses. "
+        "Return exactly the required JSON structure. "
+        "Every finding must include category, severity, title, explanation, and evidence. "
+        "Never rename or omit these fields. "
+        "Use an empty evidence array for every finding. "
+        "Always include limitations, using [] when none apply. "
+        "Python will attach validated evidence references and add required findings. "
         "Do not include numeric claims in narrative fields.\n\n"
         + json.dumps(
             evidence_payload,
@@ -523,31 +638,10 @@ OUTPUT REQUIREMENTS:
         )
     )
 
-    response = generate_ai_response(
+    validated = _generate_validated_ai_content(
         system_prompt=system_prompt,
         user_prompt=user_prompt,
-        response_format=AgentAnalysisContent.model_json_schema(),
     )
-
-    payload = _extract_json_response(response)
-
-    try:
-        validated = AgentAnalysisContent.model_validate(payload)
-    except ValidationError as exc:
-        logger.error(
-            "AI Analyst schema validation errors: %s",
-            exc.errors(include_input=False),
-        )
-        logger.error(
-            "AI Analyst response top-level keys: %s",
-            sorted(payload.keys())
-            if isinstance(payload, dict)
-            else type(payload).__name__,
-        )
-        raise RuntimeError(
-            "AI Analyst returned a response that did not match "
-            "the required report structure."
-        ) from exc
 
     removed_categories = remove_unsupported_findings(
         content=validated,

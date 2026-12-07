@@ -322,10 +322,50 @@ def test_generate_groq_response_success(monkeypatch):
     assert args[0] == "https://api.groq.com/openai/v1/chat/completions"
     assert kwargs["headers"]["Authorization"] == "Bearer test-groq-key"
     assert kwargs["json"]["model"] == "openai/gpt-oss-20b"
-    assert kwargs["json"]["response_format"] == {"type": "json_object"}
+    response_format = kwargs["json"]["response_format"]
+    assert response_format["type"] == "json_schema"
+    assert response_format["json_schema"]["name"] == "signalledger_analysis"
+    assert response_format["json_schema"]["strict"] is True
+    assert response_format["json_schema"]["schema"]["additionalProperties"] is False
     assert kwargs["json"]["max_completion_tokens"] == 1500
     assert kwargs["timeout"] == 240.0
 
+
+
+def test_prepare_groq_json_schema_applies_strict_rules_recursively():
+    schema = {
+        "type": "object",
+        "properties": {
+            "summary": {
+                "type": "string",
+                "maxLength": 2000,
+            },
+            "findings": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string"},
+                        "explanation": {"type": "string"},
+                    },
+                    "required": ["title", "explanation"],
+                },
+            },
+        },
+        "required": ["summary", "findings"],
+    }
+
+    prepared = ollama._prepare_groq_json_schema(schema)
+
+    assert prepared["additionalProperties"] is False
+    assert prepared["required"] == ["summary", "findings"]
+
+    finding_schema = prepared["properties"]["findings"]["items"]
+    assert finding_schema["additionalProperties"] is False
+    assert finding_schema["required"] == ["title", "explanation"]
+
+    assert "maxLength" not in prepared["properties"]["summary"]
+    assert "maxLength" in schema["properties"]["summary"]
 
 def test_groq_rejects_missing_api_key(monkeypatch):
     configure_groq(monkeypatch, api_key=None)
