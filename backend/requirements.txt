@@ -4,3 +4,4 @@ httpx
 pydantic-settings
 python-dotenv
 pytest
+psycopg[binary]>=3.2,<4

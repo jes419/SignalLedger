@@ -361,7 +361,10 @@ function getFindingIcon(category: string) {
 }
 
 async function fetchApiData<T>(url: string): Promise<T> {
-  const response = await fetch(url, {
+  const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '')
+  const requestUrl = /^https?:\/\//i.test(url) ? url : `${apiBaseUrl}${url}`
+
+  const response = await fetch(requestUrl, {
     method: 'GET',
     headers: {
       Accept: 'application/json',
@@ -727,7 +730,7 @@ function App() {
               </span>
             </div>
             <p className="mt-3 text-[10px] text-slate-600">
-              AI model: Qwen3:8B
+              AI model: openai/gpt-oss-20b
             </p>
           </div>
 
@@ -1119,7 +1122,7 @@ function App() {
                   <div className="flex items-center justify-between text-sm">
                     <span className="text-slate-400">AI model</span>
                     <span className="font-medium text-violet-300">
-                      {report?.model ?? 'Qwen3:8B'}
+                      {report?.model ?? 'openai/gpt-oss-20b'}
                     </span>
                   </div>
                 </div>
@@ -1140,7 +1143,7 @@ function App() {
                       </h3>
                     </div>
                     <p className="mt-1 text-xs text-slate-500">
-                      Evidence-grounded findings from Qwen3:8B
+                      Evidence-grounded findings from openai/gpt-oss-20b
                     </p>
                   </div>
                   <span className="rounded-lg border border-white/10 px-2.5 py-1 text-xs text-slate-400">

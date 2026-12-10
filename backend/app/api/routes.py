@@ -1,4 +1,5 @@
 
+import logging
 import sqlite3
 
 import httpx
@@ -26,6 +27,9 @@ from backend.app.services.coingecko import get_solana_token_price
 from backend.app.services.observations import get_recent_observations
 from backend.app.validators.market_observation import MarketObservationRecord
 from backend.app.validators.token_price import TokenPriceResponse
+
+
+logger = logging.getLogger(__name__)
 
 
 router = APIRouter(
@@ -303,6 +307,11 @@ def read_solana_token_ai_analysis(
         )
 
     except (RuntimeError, ValueError) as exc:
+        logger.error(
+            "AI analysis failed (%s): %s",
+            type(exc).__name__,
+            str(exc),
+        )
         raise HTTPException(
             status_code=502,
             detail="AI Analyst could not produce a valid evidence-grounded report.",
